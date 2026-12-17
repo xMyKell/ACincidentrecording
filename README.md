@@ -13,16 +13,13 @@ The app scans replays for possible contact between cars. It records both drivers
 
 ## Install and record
 
-1. Copy the `ACIncidentRecorder` folder into `assettocorsa/apps/lua/`. Keep `ACIRCapture.exe` next to the Lua file.
+1. Copy the `ACIncidentRecorder` folder into `assettocorsa/apps/lua/`. Keep `ACIRCapture.exe` next to the Lua file. Or drag and drop to Content Manager
 2. Open a saved replay and launch **AC Incident Recorder** from the in-game app sidebar.
 3. Select an incident in **Incidents** or pause manually at the desired moment. If automatic scanning fails, click **Choose replay** and select the same `.acreplay` file.
 4. In **Drivers**, check who is reporting whom and confirm the session type. Preview the F6 views in **Cameras**.
 5. Set the clip length, quality and audio in **Recording**. Check **HUD & files** for HUD options and the output folder.
 6. Pause at the incident, follow the HUD prompt and click **Start recording**. Keep the game in focus until export finishes.
 
-Example filename: `Kell_vs_Gicquel_race_lap3_zolder_mx5.mp4`
-
-Race clips use only the **reporting driver's lap**. Qualifying clips always use `lap0`.
 
 ## What does ACIRCapture.exe do?
 
