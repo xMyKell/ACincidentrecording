@@ -1,6 +1,6 @@
 # ACIRCapture.exe
 
-AC Incident Recorder v0.9.1 uses this Windows x64 helper for game audio, replay control and MP4 encoding. It is written in Go. The [Lua app](../ACIncidentRecorder/ACIncidentRecorder.lua) captures JPEG frames through CSP and starts the helper when needed.
+AC Incident Recorder v0.9.2 uses this Windows x64 helper for game audio, replay control and MP4 encoding. It is written in Go. The [Lua app](../ACIncidentRecorder/ACIncidentRecorder.lua) captures JPEG frames through CSP and starts the helper when needed.
 
 ## What runs on your PC
 
@@ -14,7 +14,7 @@ The helper works locally. It does not upload recordings or contact a server.
 
 On Windows x64 with Go installed, run [build.cmd](../build.cmd) from the repository root. It runs the tests and builds ACIncidentRecorder/ACIRCapture.exe, replacing any existing copy there. Use a separate checkout if you want to keep the original binary. No external Go modules or FFmpeg installation are required.
 
-The v0.9.1 release was built with Go 1.27.5. Its ACIRCapture.exe SHA-256 is
+The v0.9.2 release was built with Go 1.27.5. Its ACIRCapture.exe SHA-256 is
 
     60dd32190f7854ee4d3f0ad7a9d6debc0b1d49755d2b75fda9220ed8942880cc
 

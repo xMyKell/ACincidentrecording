@@ -4,7 +4,7 @@ local clock=0
 -- CSP persists these values in the per-app settings, outside the installed app folder.
 local defaultFolder=ac.dirname() .. '/recordings'
 local replayFolder=ac.getFolder(ac.FolderID.Replays)
-local prefs=ac.storage({outputFPS=30,secondsBefore=8,secondsAfter=6,exportFolder=defaultFolder,hudOverride=false,autoScan=true,stopPanelX=-1,stopPanelY=24,realTimeAudio=true,realTimeFPS=30,audioDelayMs=0,quality=2})
+local prefs=ac.storage({outputFPS=30,secondsBefore=8,secondsAfter=6,exportFolder=defaultFolder,hudOverride=false,autoScan=true,stopPanelX=-1,stopPanelY=24,realTimeAudio=true,realTimeFPS=30,audioDelayMs=0,quality=2,cockpitEnabled=false,seatBackCm=20,seatHeightCm=3,seatPitchTenths=0,seatFov=60})
 local function whole(value,default,lo,hi)
   local n=tonumber(value) or default
   if n~=n then n=default end
@@ -91,30 +91,65 @@ end
 local function closeCapture(c)
   if c.file then pcall(function() c.file:close() end); c.file=nil end
 end
-local function discard(c)
-  closeCapture(c)
-  if c.ownsCapture then pcall(io.deleteFile,c.path); c.ownsCapture=false end
-end
-local function keepCapture(j,why)
-  closeCapture(j)
-  local path=j.ownsCapture and j.path or nil
-  if path then lastPath=path end
-  report('Save failed: '..tostring(why)..(path and ' | Frame buffer: '..path or '')
-    ..(j.audioPrefix and ' | Audio: '..j.audioPrefix or ''))
-end
 local a,b=0,1
 local extraDrivers={-1,-1,-1}
--- CSP numbers car cameras from zero. Stock #3 is index 2.
-local STOCK_F6=2
-local mount={}
-local function hasStockCamera(i)
-  local car=ac.getCar(i)
-  return car and car.carCamerasCount>STOCK_F6
+local mount={
+  enabled=prefs.cockpitEnabled==true,
+  back=whole(prefs.seatBackCm,20,-30,65),
+  height=whole(prefs.seatHeightCm,3,-25,25),
+  pitch=whole(prefs.seatPitchTenths,0,-200,200)/10,
+  fov=whole(prefs.seatFov,60,35,100)
+}
+function mount.save()
+  local pitch=whole(mount.pitch*10,0,-200,200)
+  if prefs.cockpitEnabled~=mount.enabled then prefs.cockpitEnabled=mount.enabled end
+  if prefs.seatBackCm~=mount.back then prefs.seatBackCm=mount.back end
+  if prefs.seatHeightCm~=mount.height then prefs.seatHeightCm=mount.height end
+  if prefs.seatPitchTenths~=pitch then prefs.seatPitchTenths=pitch end
+  if prefs.seatFov~=mount.fov then prefs.seatFov=mount.fov end
 end
+-- The seat belongs to a car, but cockpit FOV is global. Never save to view.ini.
+function mount.reset()
+  local old=mount.original
+  if not old then return true end
+  local seatOK=pcall(ac.setOnboardCameraParams,old.index,old.seat,false)
+  local fovOK=pcall(ac.setFirstPersonCameraFOV,old.fov)
+  if not seatOK or not fovOK then
+    mount.error='Could not restore the original cockpit. Check the seat and FOV.'
+    return false
+  end
+  mount.original=nil
+  return true
+end
+function mount.apply(i,sim)
+  if not mount.enabled then assert(mount.reset(),mount.error); return end
+  if mount.original and mount.original.index~=i then assert(mount.reset(),mount.error) end
+  if not mount.original then
+    local fov=sim.firstPersonCameraFOV
+    assert(type(fov)=='number' and fov>0,'Cannot read original cockpit FOV')
+    local v=assert(ac.getOnboardCameraParams(i),'Cannot read original seat')
+    local p=v.position
+    mount.original={index=i,fov=fov,seat=ac.SeatParams(vec3(p.x,p.y,p.z),v.pitch,v.yaw)}
+  end
+  local old=mount.original
+  -- Replays can reset the seat or FOV after a seek. Always use the original
+  -- snapshot for offsets, never the already adjusted position.
+  local v=old.seat
+  local p=v.position
+  local y,z,pitch=p.y+mount.height/100,p.z-mount.back/100,v.pitch+mount.pitch
+  local actual=ac.getOnboardCameraParams(i)
+  if not actual or math.abs(actual.position.y-y)>0.0001 or math.abs(actual.position.z-z)>0.0001
+      or math.abs(actual.pitch-pitch)>0.001 then
+    ac.setOnboardCameraParams(i,ac.SeatParams(vec3(p.x,y,z),pitch,v.yaw),false)
+  end
+  if math.abs(sim.firstPersonCameraFOV-mount.fov)>0.01 then ac.setFirstPersonCameraFOV(mount.fov) end
+end
+
 local function stopPreview()
   local previous=mount.preview
   if not previous then return end
   mount.preview=nil
+  mount.reset()
   if ac.getSim().isReplayActive then
     ac.focusCar(previous.focus)
     ac.setCurrentCamera(previous.mode)
@@ -125,19 +160,18 @@ local function stopPreview()
     end
   end
 end
-local function previewF6(i)
+local function previewCockpit(i)
   stopPreview()
   local sim,car=ac.getSim(),ac.getCar(i)
-  if not sim.isReplayActive or not hasStockCamera(i) then
-    mount.error='Stock F6 #3 unavailable on this car.'; return
+  if not sim.isReplayActive or not ac.getCar(i) then
+    mount.error='Driver unavailable.'; return
   end
   mount.error=nil
-  local slot=STOCK_F6
   mount.preview={focus=sim.focusedCar,mode=sim.cameraMode,index=sim.carCameraIndex,drive=sim.driveableCameraMode,
     pos=ac.getCameraPosition(),look=ac.getCameraForward(),up=ac.getCameraUp(),fov=ac.getCameraFOV(),
-    pass={i,2,f6=slot},driver=ac.getDriverName(i),deadline=ui.time()+2}
+    pass={i,2},driver=ac.getDriverName(i),deadline=ui.time()+2}
   local ok,err=pcall(function()
-    ac.focusCar(i); ac.setCurrentCamera(ac.CameraMode.Car); ac.setCurrentCarCamera(slot)
+    ac.focusCar(i); ac.setCurrentCamera(ac.CameraMode.Cockpit)
   end)
   if not ok then stopPreview(); mount.error=tostring(err) end
 end
@@ -148,33 +182,35 @@ local function updatePreview(sim)
   local i=pass[1]
   if not sim.isReplayActive or not ac.isWindowOpen('main') or not ac.getCar(i)
       or ac.getDriverName(i)~=preview.driver then stopPreview(); return end
-  if sim.focusedCar~=i or sim.cameraMode~=ac.CameraMode.Car or sim.carCameraIndex~=pass.f6 then
+  if sim.focusedCar~=i or sim.cameraMode~=ac.CameraMode.Cockpit then
     if preview.ready or ui.time()>preview.deadline then
-      stopPreview(); mount.error='F6 camera changed or unavailable.'
+      stopPreview(); mount.error='Cockpit camera changed or unavailable.'
     elseif sim.focusedCar==i then
-      ac.setCurrentCamera(ac.CameraMode.Car); ac.setCurrentCarCamera(pass.f6)
+      ac.setCurrentCamera(ac.CameraMode.Cockpit)
     end
     return
   end
+  local ok,err=pcall(mount.apply,i,sim)
+  if not ok then stopPreview(); mount.error=tostring(err); return end
   preview.ready=true
 end
 local function passCamera(pass)
   if pass[2]==1 then return ac.CameraMode.Drivable end
-  if pass[2]==2 then return ac.CameraMode.Car end
+  if pass[2]==2 then return ac.CameraMode.Cockpit end
   return ac.CameraMode.Free
 end
 local function cameraMatches(s,pass)
   return s.focusedCar==pass[1] and s.cameraMode==passCamera(pass)
-    and (pass.f6==nil or s.carCameraIndex==pass.f6)
 end
 local function selectPassCamera(pass)
+  assert(mount.reset(),mount.error)
   ac.focusCar(pass[1]); ac.setCurrentCamera(passCamera(pass))
   if pass[2]==1 then ac.setCurrentDrivableCamera(ac.DrivableCamera.Chase2)
-  elseif pass.f6~=nil then ac.setCurrentCarCamera(pass.f6) end
+  end
 end
 local function cameraLabel(pass)
   return pass[2]==1 and 'Native Chase2' or pass[2]==3 and 'Overhead'
-    or 'Stock F6 #3'
+    or 'F1 cockpit'
 end
 local function reportDrivers()
   local drivers={a,b}
@@ -196,9 +232,6 @@ local function reportPasses(drivers,includeOverhead)
     passes[#passes+1]={drivers[i],1}; passes[#passes+1]={drivers[i],2}
   end
   if includeOverhead then passes[#passes+1]={drivers[2],3} end
-  for _,pass in ipairs(passes) do
-    if pass[2]==2 then pass.f6=STOCK_F6 end
-  end
   return passes
 end
 local before,after=whole(prefs.secondsBefore,8,2,20),whole(prefs.secondsAfter,6,2,20)
@@ -492,12 +525,41 @@ end
 local function marker(path,value)
   assert(io.save(path,value,true),'Cannot write recorder control file: '..path)
 end
-local function cleanNative(j,keepPCM)
-  if not j.audioPrefix then return end
-  for i=1,#j.passes do
-    local p=j.audioPrefix..'.'..i
-    for _,ext in ipairs({'.ready','.go','.started','.stop','.done','.error','.pcm.part','.ready.tmp','.started.tmp','.done.tmp','.error.tmp','.stats','.stats.tmp','.clock','.clockreply','.clockreply.tmp','.sync'}) do pcall(io.deleteFile,p..ext) end
-    if not keepPCM then pcall(io.deleteFile,p..'.pcm') end
+-- Track only this capture's files. A worker can briefly retain a Windows file lock.
+local cleanup={pending={},ext={'.ready','.go','.started','.stop','.done','.error','.pcm.part','.ready.tmp','.started.tmp','.done.tmp','.error.tmp','.stats','.stats.tmp','.clock','.clockreply','.clockreply.tmp','.sync','.pcm'}}
+function cleanup.remove(path)
+  if io.fileExists(path) then pcall(io.deleteFile,path) end
+  if not io.fileExists(path) then cleanup.pending[path]=nil; return end
+  cleanup.pending[path]=cleanup.pending[path] or clock+20
+end
+function cleanup.retry()
+  if not next(cleanup.pending) or clock<(cleanup.nextTry or 0) then return end
+  cleanup.nextTry=clock+0.5
+  for path,deadline in pairs(cleanup.pending) do
+    cleanup.remove(path)
+    if cleanup.pending[path] and clock>=deadline then
+      cleanup.pending[path]=nil
+      report('Could not delete temporary file: '..path)
+    end
+  end
+end
+function cleanup.audio(prefix)
+  for _,ext in ipairs(cleanup.ext) do cleanup.remove(prefix..ext) end
+end
+function cleanup.busy(prefix,count)
+  for i=1,count do
+    for _,ext in ipairs(cleanup.ext) do
+      if io.fileExists(prefix..'.'..i..ext) then return true end
+    end
+  end
+  return false
+end
+function cleanup.run(j)
+  closeCapture(j)
+  j.cleaned=true
+  if j.ownsCapture then cleanup.remove(j.path); j.ownsCapture=false end
+  if j.audioPrefix then
+    for i=1,#j.passes do cleanup.audio(j.audioPrefix..'.'..i) end
   end
 end
 local function audioNote(j,msg)
@@ -505,16 +567,21 @@ local function audioNote(j,msg)
   pcall(ac.log,'[IncidentRecorder] '..line)
 end
 local output={progress=0}
+local function availableMP4(dir,stem,tag,lfmID)
+  local ending=(lfmID and '_'..lfmID or '')..'.mp4'
+  for n=1,9999 do
+    local filename=stem..tag..(n==1 and '' or '_'..n)..ending
+    if not io.fileExists(dir..'/'..filename) then return filename end
+  end
+end
 local function encodeMP4(j,source,partial,suffix)
   local tag=partial and '_partial' or ''
   if j.real and j.audioGood==0 then tag=tag..'_no_audio'
   elseif j.real and j.audioBad>0 then tag=tag..'_audio_incomplete' end
-  local base=j.folder..'/'..j.reportName..tag
-  local target=base..'.mp4'
-  local i=1
-  while io.fileExists(target) do i=i+1; target=base..'_'..i..'.mp4' end
+  local filename=availableMP4(j.folder,j.reportName,tag,j.lfmID)
+  local target=filename and j.folder..'/'..filename
   local audio=j.real and j.audioGood>0 and j.audioPrefix or '-'
-  output.progress=0; output.target=target; output.retry=nil
+  output.progress=0; output.target=target; output.capture=j
   local detail=''
   local function progress(isError,data)
     if type(data)~='string' then return end
@@ -522,10 +589,11 @@ local function encodeMP4(j,source,partial,suffix)
     for frame in data:gmatch('FRAME (%d+)') do output.progress=math.min(0.99,tonumber(frame)/j.n) end
   end
   local function failed(message)
-    muxing=false; lastPath=source
-    output.retry=function() encodeMP4(j,source,partial,suffix) end
-    report('MP4 failed. Source files kept. '..tostring(message)..suffix)
+    muxing=false; lastPath=''; output.capture=nil
+    cleanup.run(j)
+    report('MP4 failed: '..tostring(message)..suffix)
   end
+  if not target then return failed('Could not find a free filename.') end
   muxing=true
   report('Encoding MP4')
   local ok,err=pcall(nativeRun,{'encode',source,target,audio,j.w,j.h,j.fps,j.n,j.count,j.audioDelayMs or 0,quality},1800000,function(e,r)
@@ -533,7 +601,7 @@ local function encodeMP4(j,source,partial,suffix)
       return failed((e and e~='' and e) or (detail~='' and detail) or (r and r.stderr) or 'Check Windows Media Foundation availability.')
     end
     muxing=false; output.progress=1; lastPath=target
-    cleanNative(j,false); pcall(io.deleteFile,source)
+    output.capture=nil; cleanup.run(j)
     local msg=partial and 'Partial MP4 saved' or 'MP4 saved'
     if j.real and j.audioGood==0 then msg=msg..'  /  no audio'
     elseif j.real and j.audioBad>0 then msg=msg..'  /  incomplete audio' end
@@ -545,17 +613,21 @@ local function encodeMP4(j,source,partial,suffix)
   if not ok then failed(err) end
 end
 local function finishNow(ok,reason)
+  local reverted=mount.reset()
   local j=job; job=nil; pending=false; pcall(restore,j)
   local warning=mergeWarnings(restoreDriving(),restoreHUD(j))
+  if not reverted then warning=mergeWarnings(warning,mount.error) end
   local suffix=warning and (' | Settings: '..warning) or ''
   if not ok and (j.stop or j.n==0 or tostring(reason):find('Cancelled',1,true)) then
-    discard(j); cleanNative(j,false); report('Stopped: '..tostring(reason)..suffix); return
+    cleanup.run(j); report('Stopped: '..tostring(reason)..suffix); return
   end
   if not ok then suffix=' | '..tostring(reason)..suffix end
   local success,path=pcall(sealFrames,j)
-  if not success then cleanNative(j,true); keepCapture(j,path); return end
-  lastPath=path
-  encodeMP4(j,path,not ok or reason=='Stopped by user',suffix)
+  if not success then cleanup.run(j); report('Save failed: '..tostring(path)..suffix); return end
+  local launched,err=pcall(encodeMP4,j,path,not ok or reason=='Stopped by user',suffix)
+  if not launched then
+    muxing=false; output.capture=nil; cleanup.run(j); report('MP4 failed: '..tostring(err)..suffix)
+  end
 end
 local function finish(ok,reason)
   local j=job
@@ -570,6 +642,7 @@ local reportFilename
 local sessionOverride='auto'
 local function start()
   stopPreview()
+  if not mount.reset() then report(mount.error); return end
   if not io.fileExists(helperPath) or type(os.runConsoleProcess)~='function' then report('ACIRCapture.exe or CSP process support is missing'); return end
   local s=ac.getSim()
   if muxing then report('Wait for the current MP4 export'); return end
@@ -584,25 +657,19 @@ local function start()
   if not validDrivers(drivers,s) then report('BLOCKED: select distinct valid drivers'); return end
   if s.replayFrameMs<=0 then report('BLOCKED: replay timing unavailable'); return end
   local passes=reportPasses(drivers,overhead)
-  for _,i in ipairs(drivers) do
-    if not hasStockCamera(i) then
-      report('BLOCKED: Stock F6 #3 unavailable for '..name(i)..'.')
-      return
-    end
-  end
   local first=s.replayCurrentFrame-before*1000/s.replayFrameMs
   local count=math.floor((before+after)*outFPS)
   if first<0 or first+(count-1)*1000/outFPS/s.replayFrameMs>=s.replayFrames-1 or (realMode and first+count*1000/outFPS/s.replayFrameMs>=s.replayFrames-1) then report('BLOCKED: not enough replay before/after incident'); return end
   if count*#passes/outFPS>180 then report(string.format('BLOCKED: report exceeds 180 seconds (%.0f s); shorten clip timing or remove drivers/views',count*#passes/outFPS)); return end
   ensureFolder(folder)
-  local stem=reportFilename(s,drivers[1],drivers[2])
-  lastPath=''; output.retry=nil
-  job={reportName=stem,passes=passes,first=first,step=1000/outFPS/s.replayFrameMs,count=count,p=1,k=0,n=0,fps=outFPS,real=realMode,audioDelayMs=whole(prefs.audioDelayMs,0,-500,500),rtDropped=0,audioGood=0,audioBad=0,originalFrame=s.replayCurrentFrame,focus=s.focusedCar,mode=s.cameraMode,drive=s.driveableCameraMode,phase='seek',folder=folder}
+  local stem,lfmID=reportFilename(s,drivers[1],drivers[2])
+  lastPath=''
+  job={reportName=stem,lfmID=lfmID,passes=passes,first=first,step=1000/outFPS/s.replayFrameMs,count=count,p=1,k=0,n=0,fps=outFPS,real=realMode,audioDelayMs=whole(prefs.audioDelayMs,0,-500,500),rtDropped=0,audioGood=0,audioBad=0,originalFrame=s.replayCurrentFrame,focus=s.focusedCar,mode=s.cameraMode,drive=s.driveableCameraMode,phase='seek',folder=folder}
   job.oldCarCamera=s.carCameraIndex
   if job.real then
     local base=folder..'/ACIR_audio_'..os.date('%Y%m%d_%H%M%S')..'_'..math.floor(clock*1000)
     local i=0; job.audioPrefix=base
-    while io.fileExists(job.audioPrefix..'.1.ready') or io.fileExists(job.audioPrefix..'.1.pcm') or io.fileExists(job.audioPrefix..'.1.pcm.part') or io.fileExists(job.audioPrefix..'.1.error') do i=i+1; job.audioPrefix=base..'_'..i end
+    while cleanup.busy(job.audioPrefix,#passes) do i=i+1; job.audioPrefix=base..'_'..i end
   end
   job.oldPos=ac.getCameraPosition(); job.oldLook=ac.getCameraForward(); job.oldUp=ac.getCameraUp(); job.oldCameraFov=ac.getCameraFOV()
   if hudOverride then prepareHUD(job) end
@@ -861,6 +928,35 @@ local function surname(id)
   local n=name(id):gsub('^%s*#%d+%s*|%s*',''):gsub('%s*%b[]%s*$',''):gsub('%s*%b()%s*$',''):gsub('%s*#%d+%s*$','')
   return safePart(n:match('(%S+)%s*$') or tostring(id))
 end
+-- CSP v1 stores a 32-bit extension offset after its footer signature.
+-- Only inspect the start of the extension, never the frame stream or skin names.
+local function replayLFMID(path)
+  if not path then return nil end
+  local f=io.open(path,'rb')
+  if not f then return nil end
+  local ok,id=pcall(function()
+    local size=f:seek('end',0)
+    if not size or size<31 or not f:seek('set',size-31) then return end
+    local footer=f:read(31)
+    if not footer or footer:sub(1,23)~='__AC_SHADERS_PATCH_v1__' then return end
+    local a,b,c,d=footer:byte(24,27)
+    local offset=a+b*256+c*65536+d*16777216
+    if offset>=size-31 or not f:seek('set',offset) then return end
+    local data=f:read(math.min(262144,size-31-offset))
+    local remote=data and data:match('%[REMOTE%][ \t]*\r?\n([^%[]*)')
+    if not remote then return end
+    for line in remote:gmatch('[^\r\n]+') do
+      local value=line:match('^%s*SERVER_NAME%s*=%s*(.*)$')
+      if value then
+        local id=value:lower():match([[^%s*['"]?%s*lowfuelmotorsport%.com%s*|%s*(%d+)%s*|%s*%d+%s*['"]?%s*$]])
+        if id and #id<=16 and not id:match('^0+$') then return id end
+        return
+      end
+    end
+  end)
+  f:close()
+  if ok then return id end
+end
 reportFilename=function(s,reporter,reported)
   local path=currentReplayPath(s)
   if not path and loadedPath and signature==replayKey(s) then path=loadedPath end
@@ -879,7 +975,7 @@ reportFilename=function(s,reporter,reported)
   local track=ac.getTrackID():lower():gsub('^ks_',''):gsub('^rt_','')
   local model=ac.getCarID(reporter):lower():gsub('^ks_','')
   if model:find('mx5',1,true) or model:find('mx%-5') then model='mx5' end
-  return table.concat({surname(reporter),'vs',surname(reported),session,'lap'..lap,safePart(track),safePart(model)},'_')
+  return table.concat({surname(reporter),'vs',surname(reported),session,'lap'..lap,safePart(track),safePart(model)},'_'),replayLFMID(path)
 end
 -- Content Manager can index any file beside a replay. Keep the incident
 -- lists in the app directory. The full identity is still verified on read.
@@ -1177,6 +1273,7 @@ local function startAudio(j)
   audioNote(j,'Starting worker: '..a.prefix..' | pause key='..j.replayKey)
   nativeRun({'capture',a.prefix,tostring(j.count/j.fps),tostring(j.replayKey)},math.floor((j.count/j.fps+45)*1000),function(e,data)
     a.exited=true
+    if j.cleaned then cleanup.audio(a.prefix); return end
     a.exitWhy=(e and e~='' and e) or nil
     if type(data)=='table' and data.exitCode~=0 then a.exitWhy=a.exitWhy or (data.stderr and data.stderr~='' and data.stderr) or ('exit code '..tostring(data.exitCode)) end
     if job==j and j.audio==a then audioNote(j,'Worker exit: '..tostring(a.exitWhy or 'OK')..' | '..(type(data)=='table' and tostring(data.stdout or '') or '')) end
@@ -1398,6 +1495,7 @@ local function updateRealtime(j,s)
 end
 local function update(dt)
   clock=clock+ac.getDeltaT(); tick=tick+1
+  cleanup.retry()
   if not job then
     updatePreview(ac.getSim())
     detectCockpit(ac.getSim())
@@ -1437,6 +1535,7 @@ local function update(dt)
   end
   if j.audio then
     if current and current[2]==2 and not cameraMatches(s,current) then finish(false,'Cockpit camera changed'); return end
+    if current and current[2]==2 then mount.apply(current[1],s) end
     updateRealtime(j,s); return
   end
   if j.p>#j.passes then finish(true); return end
@@ -1475,6 +1574,7 @@ local function update(dt)
     selectPassCamera(pass)
     j.waitTick=tick+1; return
   end
+  if pass[2]==2 then mount.apply(pass[1],s) end
   if pass[2]==2 and j.phase=='settle' and j.k==0 then
     j.phase='capture'; j.waitTick=tick+2; return
   end
@@ -1562,9 +1662,10 @@ local function drawDrivers(sim)
   hint(detected=='race' and 'Race uses the lap of the reporting driver at the current replay frame.' or
     detected=='quali' and 'Qualifying clips always use lap0.' or 'Session unknown. Choose Race or Qualifying above.')
   if validDrivers(reportDrivers(),sim) and wideButton('Preview filename') then
-    local ok,result=pcall(reportFilename,sim,a,b)
-    report(ok and result..'.mp4' or tostring(result))
+    local ok,result,id=pcall(reportFilename,sim,a,b)
+    if ok then report(availableMP4(folder,result,'',id) or 'No free filename available.') else report(tostring(result)) end
   end
+  hint('The filename ends with the LFM session ID when available. Duplicate names get a counter.')
   section('EXTRA DRIVERS')
   hint('Each extra driver adds a chase and a cockpit view. Selecting another incident clears this list.')
   for i=1,3 do extraDrivers[i]=driver('Extra driver '..i,extraDrivers[i],true) end
@@ -1574,15 +1675,29 @@ local function drawCockpit(sim)
   ui.textWrapped('Chase2 for both drivers, then both cockpit views.')
   hint('Extra drivers follow the main pair. The overhead view is always last.')
   overhead=setting('Add overhead view','Shows both cars from above to clarify their relative positions.',overhead)
-  section('COCKPIT VIEW   /   STOCK F6 #3')
-  hint('Uses the third built-in camera for every car. Its position depends on the car. Preview each view to check the wheel and hands.')
+  section('COCKPIT VIEW   /   F1')
+  hint('Use a Replay preset in Content Manager to show hands and the wheel automatically. Preview both drivers before recording.')
+  ui.treeNode('One-time setup: Presets per mode',function()
+    ui.textWrapped('1. In Content Manager > Settings > Assetto Corsa > Video, save your usual driving preset.')
+    ui.textWrapped('2. In View & UI, uncheck "Hide driver arms" and "Hide steering wheel". Return to Video and save a separate preset named "LFM Replay".')
+    ui.textWrapped('3. Restore your usual driving preset. Enable Presets per mode and add a Replay rule. Set Video settings to "LFM Replay".')
+    hint('The rule applies to every replay launched from Content Manager. If AC is already open, close it and relaunch the replay.')
+  end)
+  mount.enabled=setting('Temporary cockpit override','The recorder remembers these settings across replays. Your driving view is restored after each F1 preview or recording.',mount.enabled)
+  if mount.enabled then
+    mount.back=slider('Seat back (cm)',mount.back,-30,65)
+    mount.height=slider('Height (cm)',mount.height,-25,25)
+    mount.pitch=slider('Pitch (degrees)',mount.pitch,-20,20,'%.1f')
+    mount.fov=slider('Field of view',mount.fov,35,100)
+    hint('Seat and pitch adjustments are relative to each driver. FOV is the same for all drivers.')
+    if wideButton('Reset override defaults') then mount.back,mount.height,mount.pitch,mount.fov=20,3,0,60 end
+  end
+  mount.save()
   if mount.error then ui.textWrapped(mount.error) end
   if not sim.isReplayActive then return end
   section('PREVIEW')
   for _,i in ipairs(reportDrivers()) do
-    if hasStockCamera(i) then
-      if wideButton('Preview   /   '..name(i)..'##stock'..i) then previewF6(i) end
-    else ui.textWrapped(name(i)..' has no third camera.') end
+    if wideButton('Preview   /   '..name(i)..'##cockpit'..i) then previewCockpit(i) end
   end
 end
 local function drawRecording(sim)
@@ -1658,10 +1773,10 @@ end
 local function drawMenu(dt)
   local sim=ac.getSim()
   ui.pushFont(ui.Font.Title); ui.text('Incident Recorder'); ui.popFont()
-  ui.sameLine(); ui.textColored('  /  0.9.1',palette.muted)
+  ui.sameLine(); ui.textColored('  /  0.9.2',palette.muted)
   if muxing then
     showProgress('ENCODING MP4',output.progress,output.target)
-    hint('Keep the replay open until encoding finishes. The source files are kept if encoding fails.')
+    hint('Keep the replay open until encoding finishes. Temporary files are deleted even if encoding fails.')
     return
   elseif job then
     local pass=job.passes[job.p]
@@ -1681,14 +1796,9 @@ local function drawMenu(dt)
   local views=#reportPasses(reportDrivers(),overhead)
   local duration=views*(before+after)
   local rate=realMode and realFPS or fps
-  ui.textColored(string.format('%d views    /    %d s    /    %d FPS    /    %s    /    %s',views,duration,rate,realMode and 'Game audio' or 'Silent','Stock F6 #3'),duration>180 and palette.damage or palette.light)
+  ui.textColored(string.format('%d views    /    %d s    /    %d FPS    /    %s    /    %s',views,duration,rate,realMode and 'Game audio' or 'Silent','F1 cockpit'),duration>180 and palette.damage or palette.light)
   local ready=readyForExport(sim)
   if cockpit.pending and wideButton('Restore driving settings') then report(restoreDriving() or 'Driving settings restored for your next launch.');return end
-  if output.retry then
-    local retry,skip=pair('Retry MP4','Keep files and continue')
-    if retry then output.retry();return end
-    if skip then output.retry=nil;report('Source files kept in your recordings folder.') end
-  end
   local issue
   if not sim.isReplayActive then issue='Open a saved replay to begin.'
   elseif cockpit.error then issue=cockpit.error
@@ -1697,17 +1807,14 @@ local function drawMenu(dt)
   elseif not validDrivers(reportDrivers(),sim) then issue='Choose two different drivers in Drivers.'
   elseif math.abs(sim.replayPlaybackRate or 0)>0.001 then issue='Pause the replay at the incident.'
   elseif not hudOverride and not sim.driverNamesShown then issue='Press Ctrl+L to show driver names.' end
-  if not issue then
-    for _,i in ipairs(reportDrivers()) do
-      if not hasStockCamera(i) then issue='Stock F6 #3 unavailable for '..name(i)..'.'; break end
-    end
+  if sim.isReplayActive and (hidden(sim) or cockpit.restart) then
+    ui.textWrapped('F1 cockpit: arms or wheel may be hidden. See Cameras > One-time setup, then relaunch the replay.')
   end
   if sim.isReplayActive and validDrivers(reportDrivers(),sim) then
     ui.textWrapped(name(a)..'   vs   '..name(b))
   end
   if sim.isReplayActive and not hudOverride and ui.checkbox('I checked Pedals, Realtime and driver names',confirmed) then confirmed=not confirmed end
-  if output.retry then issue='Retry MP4 or keep the files before starting another recording.'
-  elseif not issue and not hudOverride and not confirmed then issue='Confirm the HUD above to start recording.'
+  if not issue and not hudOverride and not confirmed then issue='Confirm the HUD above to start recording.'
   elseif not issue and (choosingFolder or picking) then issue='Close the file or folder dialog first.' end
   local pressedRecord=wideButton('Start recording    /    '..duration..' s    /    MP4',not issue,40)
   if issue then
@@ -1783,6 +1890,8 @@ stopOverlayAvailable=overlayOK
 if not overlayOK then pcall(ac.log,'[IncidentRecorder] Stop control unavailable; use Ctrl+F9') end
 ac.onRelease(function()
   pcall(stopPreview)
+  if output.capture then cleanup.run(output.capture) end
+  mount.reset()
   if scan then pcall(stopScan,'Released') end
   if job then
     local j=job
@@ -1791,7 +1900,7 @@ ac.onRelease(function()
     pcall(restore,j)
     local warning=mergeWarnings(restoreDriving(),restoreHUD(j))
     if warning then report(warning) end
-    discard(j)
+    cleanup.run(j)
   elseif cockpit.loaded then
     -- Close a prepared replay without recording. The first restart, before
     -- the prepared settings have been loaded, must leave the backup intact.
