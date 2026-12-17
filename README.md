@@ -20,10 +20,6 @@ The app scans replays for possible contact between cars. It records both drivers
 5. Set the clip length, quality and audio in **Recording**. Check **HUD & files** for HUD options and the output folder.
 6. Pause at the incident, follow the HUD prompt and click **Start recording**. Keep the game in focus until export finishes.
 
-Example filename: `Kell_vs_Gicquel_race_lap3_zolder_mx5.mp4`
-
-Race clips use only the **reporting driver's lap**. Qualifying clips always use `lap0`.
-
 ## Temporary files
 
 The app saves temporary video frames and audio in the same folder as the final MP4. The default is `assettocorsa/apps/lua/ACIncidentRecorder/recordings/`. To open the current folder, go to **HUD & files → Open recordings folder**.
