@@ -21,7 +21,7 @@ Content Manager applies the preset before loading each replay and restores your 
 
 ## Install and record
 
-1. Copy the `ACIncidentRecorder` folder into `assettocorsa/apps/lua/`. Keep `ACIRCapture.exe` next to the Lua file.
+1. Copy the `ACIncidentRecorder` folder into `assettocorsa/apps/lua/`. Keep `ACIRCapture.exe` next to the Lua file. Or drag and drop .zip into Content Manager
 2. Open a saved replay and launch **AC Incident Recorder** from the in-game app sidebar.
 3. Select an incident in **Incidents** or pause manually at the desired moment. If automatic scanning fails, click **Choose replay** and select the same `.acreplay` file.
 4. In **Drivers**, check who is reporting whom and confirm the session type. Preview the F1 cockpit views in **Cameras**.
